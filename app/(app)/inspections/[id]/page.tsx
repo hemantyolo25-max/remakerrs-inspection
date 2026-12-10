@@ -11,7 +11,7 @@ export default async function Report({ params }: { params: { id: string } }) {
   if (!r) notFound();
   const paths = [...r.inspection_staff.map((s: any) => s.photo_path), ...r.inspection_photos.map((p: any) => p.photo_path)].filter(Boolean);
   const { data: signed } = paths.length ? await sb.storage.from("inspection-photos").createSignedUrls(paths, 3600) : { data: [] as any[] };
-  const url = (p: string) => signed?.find((s: any) => s.path === p)?.signedUrl;
+  const url = (p: string) => signed?.find((s: any) => s.path === p)?.signedUrl?.replace(process.env.NEXT_PUBLIC_SUPABASE_URL!, "/sb");
   const short = r.inspection_inventory.filter((i: any) => i.required != null && Number(i.in_stock ?? 0) < Number(i.required));
   const failed = r.inspection_staff.filter((s: any) => CHECKS.some((c) => !s[c.key]));
   const summary = `Remakerrs inspection - ${r.outlets?.name} - ${r.inspected_on}\nScore: ${r.score}/100\nUniform fails: ${failed.length}/${r.inspection_staff.length}\nShort items: ${short.map((i: any) => i.inventory_items.name).join(", ") || "none"}\nObserved: ${r.supervisor_observation || "-"}\nOutlet should: ${r.improvement_notes || "-"}`;

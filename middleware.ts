@@ -4,6 +4,7 @@ import { NextResponse, type NextRequest } from "next/server";
 export async function middleware(req: NextRequest) {
   let res = NextResponse.next({ request: req });
   const supabase = createServerClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, {
+    cookieOptions: { name: "sb-remakerrs-auth" },
     cookies: {
       getAll: () => req.cookies.getAll(),
       setAll: (list) => {
@@ -17,4 +18,4 @@ export async function middleware(req: NextRequest) {
   if (!user && !req.nextUrl.pathname.startsWith("/login")) return NextResponse.redirect(new URL("/login", req.url));
   return res;
 }
-export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico|manifest.json).*)"] };
+export const config = { matcher: ["/((?!sb/|_next/static|_next/image|favicon.ico|manifest.json).*)"] };
