@@ -1,11 +1,14 @@
 import Link from "next/link";
 import { supabaseServer } from "@/lib/supabase/server";
 import OutletList from "@/components/OutletList";
-import { daysSince, niceDate, todayIN } from "@/lib/format";
+import { daysSince, todayIN } from "@/lib/format";
+import { niceDate } from "@/lib/i18n";
+import { getT } from "@/lib/lang-server";
 
 export const dynamic = "force-dynamic";
 
 export default async function Home() {
+  const { t, lang } = await getT();
   const sb = await supabaseServer();
   const [{ data: outlets }, { data: ins }, { count: open }] = await Promise.all([
     sb.from("outlets").select("*").eq("active", true).order("name"),
@@ -20,7 +23,7 @@ export default async function Home() {
   const staffFail = rows.reduce((n, i) => n + fails(i), 0);
   const list = (outlets ?? []).map((o: any) => {
     const l = rows.find((i) => i.outlet_id === o.id);
-    return { id: o.id, name: o.name, address: o.address ?? null, last: l ? niceDate(l.inspected_on) : null, score: l?.score ?? null, fails: l ? fails(l) : 0, staff: l?.inspection_staff.length ?? 0, due: !l || daysSince(l.inspected_on) > 30 };
+    return { id: o.id, name: o.name, address: o.address ?? null, last: l ? niceDate(l.inspected_on, lang) : null, score: l?.score ?? null, fails: l ? fails(l) : 0, staff: l?.inspection_staff.length ?? 0, due: !l || daysSince(l.inspected_on) > 30 };
   });
   const stats = [
     [rows.filter((i) => i.inspected_on.startsWith(month)).length, "Inspections this month"],
@@ -29,10 +32,10 @@ export default async function Home() {
   ] as const;
   return (
     <>
-      <h1 className="sr-only">Home</h1>
+      <h1 className="sr-only">{t("Home")}</h1>
       <div className="grid grid-cols-2 gap-3 mb-4">
-        {stats.map(([n, t]) => <div key={t} className="card !mb-0"><b className="text-3xl block text-brand">{n}</b><span className="text-sm text-mute">{t}</span></div>)}
-        <Link href="/follow-ups" className="card !mb-0 transition hover:border-sky-300 active:scale-[.98]"><b className={`text-3xl block ${open ? "text-red-700" : "text-brand"}`}>{open ?? 0}</b><span className="text-sm text-mute">Open follow-ups</span></Link>
+        {stats.map(([n, label]) => <div key={label} className="card !mb-0"><b className="text-3xl block text-brand">{n}</b><span className="text-sm text-mute">{t(label)}</span></div>)}
+        <Link href="/follow-ups" className="card !mb-0 transition hover:border-sky-300 active:scale-[.98]"><b className={`text-3xl block ${open ? "text-red-700" : "text-brand"}`}>{open ?? 0}</b><span className="text-sm text-mute">{t("Open follow-ups")}</span></Link>
       </div>
       <OutletList rows={list} />
     </>
