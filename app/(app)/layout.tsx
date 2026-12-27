@@ -3,7 +3,7 @@ import { supabaseServer } from "@/lib/supabase/server";
 import SignOut from "@/components/SignOut";
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
-  const sb = supabaseServer();
+  const sb = await supabaseServer();
   const { data: { user } } = await sb.auth.getUser();
   const { data: me } = await sb.from("profiles").select("full_name, role").eq("id", user!.id).single();
   const role = me?.role;

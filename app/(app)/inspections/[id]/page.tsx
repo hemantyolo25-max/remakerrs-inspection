@@ -5,9 +5,10 @@ import { CHECKS, STAFF_ROLES } from "@/lib/constants";
 
 export const dynamic = "force-dynamic";
 
-export default async function Report({ params }: { params: { id: string } }) {
-  const sb = supabaseServer();
-  const { data: r } = await sb.from("inspections").select("*, outlets(name), inspection_staff(*), inspection_photos(*), inspection_inventory(in_stock,required,inventory_items(name))").eq("id", params.id).single();
+export default async function Report({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const sb = await supabaseServer();
+  const { data: r } = await sb.from("inspections").select("*, outlets(name), inspection_staff(*), inspection_photos(*), inspection_inventory(in_stock,required,inventory_items(name))").eq("id", id).single();
   if (!r) notFound();
   const paths = [...r.inspection_staff.map((s: any) => s.photo_path), ...r.inspection_photos.map((p: any) => p.photo_path)].filter(Boolean);
   const { data: signed } = paths.length ? await sb.storage.from("inspection-photos").createSignedUrls(paths, 3600) : { data: [] as any[] };

@@ -4,7 +4,7 @@ import { supabaseServer } from "@/lib/supabase/server";
 export const dynamic = "force-dynamic";
 
 export default async function Home() {
-  const sb = supabaseServer();
+  const sb = await supabaseServer();
   const { data: outlets } = await sb.from("outlets").select("id,name").eq("active", true).order("name");
   const { data: ins } = await sb.from("inspections")
     .select("id,outlet_id,inspected_on,score,inspection_staff(uniform_ok,hairnet_ok,shoes_ok,grooming_ok)")

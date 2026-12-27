@@ -6,29 +6,29 @@ export const dynamic = "force-dynamic";
 async function add(table: "outlets" | "inventory_items", formData: FormData) {
   "use server";
   const name = String(formData.get("name") || "").trim();
-  if (name) await supabaseServer().from(table).insert({ name });
+  if (name) await (await supabaseServer()).from(table).insert({ name });
   revalidatePath("/admin");
 }
 async function toggle(table: "outlets" | "inventory_items", id: string, active: boolean) {
   "use server";
-  await supabaseServer().from(table).update({ active: !active }).eq("id", id);
+  await (await supabaseServer()).from(table).update({ active: !active }).eq("id", id);
   revalidatePath("/admin");
 }
 async function assign(formData: FormData) {
   "use server";
-  const sb = supabaseServer();
+  const sb = await supabaseServer();
   const user_id = String(formData.get("user_id")), outlet_id = String(formData.get("outlet_id"));
   if (user_id && outlet_id) await sb.from("user_outlets").upsert({ user_id, outlet_id });
   revalidatePath("/admin");
 }
 async function setRole(formData: FormData) {
   "use server";
-  await supabaseServer().from("profiles").update({ role: String(formData.get("role")) }).eq("id", String(formData.get("user_id")));
+  await (await supabaseServer()).from("profiles").update({ role: String(formData.get("role")) }).eq("id", String(formData.get("user_id")));
   revalidatePath("/admin");
 }
 
 export default async function Admin() {
-  const sb = supabaseServer();
+  const sb = await supabaseServer();
   const [{ data: outlets }, { data: items }, { data: people }] = await Promise.all([
     sb.from("outlets").select("id,name,active").order("name"),
     sb.from("inventory_items").select("id,name,active").order("sort").order("name"),
