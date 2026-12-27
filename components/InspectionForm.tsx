@@ -1,121 +1,191 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabaseBrowser } from "@/lib/supabase/client";
 import { compress } from "@/lib/image";
+import { todayIN } from "@/lib/format";
 import { AREAS, CHECKS, STAFF_ROLES } from "@/lib/constants";
+import Icon from "./Icon";
 
-type Staff = { name: string; role: string; file: Blob; preview: string; uniform_ok: boolean; hairnet_ok: boolean; shoes_ok: boolean; grooming_ok: boolean; explanation: string; feedback: string };
-const STEPS = ["Staff", "Inventory", "Behaviour", "Outlet", "Submit"];
+type Photo = { id: string; blob: Blob; preview: string };
+type Staff = { photo: Photo; name: string; role: string; uniform_ok: boolean; hairnet_ok: boolean; shoes_ok: boolean; grooming_ok: boolean; explanation: string; feedback: string };
+type Rows = [table: string, rows: Record<string, unknown>[]][];
+const STEPS = ["Staff", "Inventory", "Notes", "Photos", "Submit"];
 
-export default function InspectionForm({ outlets, items }: { outlets: { id: string; name: string }[]; items: { id: string; name: string }[] }) {
+export default function InspectionForm({ outlets, items, today, initialOutlet }: { outlets: { id: string; name: string; address: string | null }[]; items: { id: string; name: string }[]; today: string; initialOutlet: string }) {
   const sb = supabaseBrowser(); const router = useRouter();
   const [step, setStep] = useState(0); const [busy, setBusy] = useState(false); const [msg, setMsg] = useState("");
-  const [outletId, setOutletId] = useState(""); const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+  const [outletId, setOutletId] = useState(initialOutlet); const [date, setDate] = useState(today);
   const [staff, setStaff] = useState<Staff[]>([]); const [nm, setNm] = useState(""); const [nr, setNr] = useState("housekeeping");
   const [inv, setInv] = useState<Record<string, { have: string; need: string }>>({});
   const [beh, setBeh] = useState({ mgr: "", obs: "", rec: "" });
-  const [photos, setPhotos] = useState<Record<string, { blob: Blob; preview: string }[]>>({}); const [notes, setNotes] = useState<Record<string, string>>({});
+  const [photos, setPhotos] = useState<Record<string, Photo[]>>({}); const [notes, setNotes] = useState<Record<string, string>>({});
+  // One report id for the life of this form. A retry reuses it, the photos already uploaded and the rows already
+  // being saved, so a dropped signal can never create a second report.
+  const reportId = useRef(""); const uploaded = useRef(new Set<string>()); const saving = useRef<Rows | null>(null); const done = useRef(false);
+  const [locked, setLocked] = useState(false);
 
-  function pick(cb: (b: Blob, url: string) => void) {
+  const areaPhotos = Object.values(photos).flat().length;
+  const dirty = !!(staff.length || areaPhotos || Object.keys(inv).length || beh.mgr || beh.obs || beh.rec);
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => { if (!done.current) e.preventDefault(); };
+    window.addEventListener("beforeunload", warn); return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+  const go = (n: number) => { setMsg(""); setStep(n); window.scrollTo({ top: 0 }); };
+  const stop = (n: number, m: string) => { setStep(n); setMsg(m); window.scrollTo({ top: 0 }); };
+
+  function pick(cb: (p: Photo) => void) {
     const i = document.createElement("input"); i.type = "file"; i.accept = "image/*"; i.setAttribute("capture", "environment");
-    i.onchange = async () => { const f = i.files?.[0]; if (!f) return; const b = await compress(f); cb(b, URL.createObjectURL(b)); };
+    i.onchange = async () => {
+      const f = i.files?.[0]; if (!f) return;
+      try { const blob = await compress(f); setMsg(""); cb({ id: crypto.randomUUID(), blob, preview: URL.createObjectURL(blob) }); } catch { setMsg("That photo could not be read. Please take it again."); }
+    };
     i.click();
   }
   const addStaff = () => {
-    if (!nm.trim()) return setMsg("Enter the staff name first.");
-    pick((file, preview) => setStaff((s) => [...s, { name: nm.trim(), role: nr, file, preview, uniform_ok: true, hairnet_ok: true, shoes_ok: true, grooming_ok: true, explanation: "", feedback: "" }]));
-    setNm("");
+    const name = nm.trim(); if (!name) return setMsg("Enter the staff name first.");
+    pick((photo) => { setStaff((s) => [...s, { photo, name, role: nr, uniform_ok: true, hairnet_ok: true, shoes_ok: true, grooming_ok: true, explanation: "", feedback: "" }]); setNm(""); });
   };
   const upd = (i: number, p: Partial<Staff>) => setStaff((s) => s.map((x, j) => (j === i ? { ...x, ...p } : x)));
+  const setI = (id: string, p: Partial<{ have: string; need: string }>) => setInv((v) => ({ ...v, [id]: { have: "", need: "", ...v[id], ...p } }));
+  const path = (p: Photo) => `${outletId}/${reportId.current}/${p.id}.jpg`;
+
+  function buildRows(userId: string): Rows {
+    const id = reportId.current;
+    // score: 70% uniform checks passed, 30% inventory items at or above needed
+    const checks = staff.flatMap((s) => CHECKS.map((c) => s[c.key]));
+    const entered = Object.entries(inv).filter(([, v]) => v.need !== "");
+    const short = entered.filter(([, v]) => Number(v.have || 0) < Number(v.need));
+    const score = Math.round(70 * (checks.length ? checks.filter(Boolean).length / checks.length : 1) + 30 * (entered.length ? (entered.length - short.length) / entered.length : 1));
+    const todo = [
+      ...staff.filter((s) => CHECKS.some((c) => !s[c.key])).map((s) => `${s.name}: ${CHECKS.filter((c) => !s[c.key]).map((c) => c.label).join(", ")}`),
+      ...short.map(([k, v]) => `Restock ${items.find((i) => i.id === k)?.name ?? "item"} (have ${v.have || 0}, need ${v.need})`),
+      ...(beh.rec.trim() ? [beh.rec.trim()] : []),
+    ];
+    return [
+      ["inspections", [{ id, outlet_id: outletId, inspector_id: userId, inspected_on: date, manager_feedback: beh.mgr, supervisor_observation: beh.obs, improvement_notes: beh.rec, score }]],
+      ["inspection_staff", staff.map((s) => ({ id: s.photo.id, inspection_id: id, staff_name: s.name, staff_role: s.role, photo_path: path(s.photo), uniform_ok: s.uniform_ok, hairnet_ok: s.hairnet_ok, shoes_ok: s.shoes_ok, grooming_ok: s.grooming_ok, explanation: s.explanation, staff_feedback: s.feedback }))],
+      ["inspection_inventory", Object.entries(inv).filter(([, v]) => v.have !== "" || v.need !== "").map(([item_id, v]) => ({ inspection_id: id, item_id, in_stock: v.have === "" ? null : Number(v.have), required: v.need === "" ? null : Number(v.need) }))],
+      ["inspection_photos", Object.entries(photos).flatMap(([area, l]) => l.map((p) => ({ id: p.id, inspection_id: id, area, note: notes[area]?.trim() || null, photo_path: path(p) })))],
+      ["actions", todo.map((title) => ({ id: crypto.randomUUID(), inspection_id: id, outlet_id: outletId, title, due_on: todayIN(7) }))],
+    ];
+  }
 
   async function submit() {
     setMsg("");
-    if (!outletId) { setStep(0); return setMsg("Choose an outlet first."); }
-    const bad = staff.find((s) => CHECKS.some((c) => !s[c.key]) && !s.explanation.trim());
-    if (bad) { setStep(0); return setMsg(`Add an explanation for ${bad.name}.`); }
+    if (!saving.current) {
+      if (!outletId) return stop(0, "Choose a café first.");
+      if (!date) return stop(0, "Choose the inspection date.");
+      const bad = staff.find((s) => CHECKS.some((c) => !s[c.key]) && !s.explanation.trim());
+      if (bad) return stop(0, `Add an explanation for ${bad.name}.`);
+      if (!dirty) return stop(0, "Add at least one staff member, item, note or photo.");
+      const lost = AREAS.find((a) => notes[a]?.trim() && !photos[a]?.length);
+      if (lost) return stop(3, `Take a photo for ${lost}, or clear its note.`);
+    }
     setBusy(true);
     try {
       const { data: { user } } = await sb.auth.getUser();
-      const id = crypto.randomUUID(); const base = `${outletId}/${id}`;
-      const up = async (path: string, blob: Blob) => { const { error } = await sb.storage.from("inspection-photos").upload(path, blob, { contentType: "image/jpeg" }); if (error) throw error; return path; };
-      // score: 70% uniform checks passed, 30% inventory items at or above needed
-      const checks = staff.flatMap((s) => CHECKS.map((c) => s[c.key]));
-      const entered = Object.values(inv).filter((v) => v.need !== "" && v.need != null);
-      const invOk = entered.filter((v) => Number(v.have || 0) >= Number(v.need)).length;
-      const score = Math.round(70 * (checks.length ? checks.filter(Boolean).length / checks.length : 1) + 30 * (entered.length ? invOk / entered.length : 1));
-      const e1 = (await sb.from("inspections").insert({ id, outlet_id: outletId, inspector_id: user!.id, inspected_on: date, manager_feedback: beh.mgr, supervisor_observation: beh.obs, improvement_notes: beh.rec, score })).error;
-      if (e1) throw e1;
-      const staffRows = await Promise.all(staff.map(async (s, i) => ({ inspection_id: id, staff_name: s.name, staff_role: s.role, photo_path: await up(`${base}/staff-${i}.jpg`, s.file), uniform_ok: s.uniform_ok, hairnet_ok: s.hairnet_ok, shoes_ok: s.shoes_ok, grooming_ok: s.grooming_ok, explanation: s.explanation, staff_feedback: s.feedback })));
-      if (staffRows.length) { const { error } = await sb.from("inspection_staff").insert(staffRows); if (error) throw error; }
-      const invRows = Object.entries(inv).map(([item_id, v]) => ({ inspection_id: id, item_id, in_stock: v.have === "" ? null : Number(v.have), required: v.need === "" ? null : Number(v.need) }));
-      if (invRows.length) { const { error } = await sb.from("inspection_inventory").insert(invRows); if (error) throw error; }
-      const photoRows = (await Promise.all(Object.entries(photos).flatMap(([area, list]) => list.map(async (p, i) => ({ inspection_id: id, area, note: notes[area] ?? null, photo_path: await up(`${base}/${area.replace(/\W+/g, "-")}-${i}.jpg`, p.blob) })))));
-      if (photoRows.length) { const { error } = await sb.from("inspection_photos").insert(photoRows); if (error) throw error; }
-      router.push(`/inspections/${id}`);
-    } catch (e: any) { setMsg(e.message ?? "Could not submit. Check your signal and try again."); setBusy(false); }
+      if (!user) throw new Error("You are signed out, or there is no signal. Check your connection and try again.");
+      reportId.current ||= crypto.randomUUID();
+      // Photos go first: they are slow, and nothing shows up as a report until they are all safe.
+      const all = [...staff.map((s) => s.photo), ...Object.values(photos).flat()];
+      for (let i = 0; i < all.length; i += 3) await Promise.all(all.slice(i, i + 3).map(async (p) => {
+        const to = path(p); if (uploaded.current.has(to)) return;
+        const { error } = await sb.storage.from("inspection-photos").upload(to, p.blob, { contentType: "image/jpeg" });
+        if (error && !/exists|duplicate/i.test(error.message)) throw error;
+        uploaded.current.add(to);
+      }));
+      saving.current ??= buildRows(user.id);
+      for (const [table, rows] of saving.current) {
+        if (!rows.length) continue;
+        const { error } = await sb.from(table).insert(rows);
+        if (error && error.code !== "23505") { // 23505: saved by an earlier try
+          if (table === "inspections" && error.code) saving.current = null; else setLocked(true);
+          throw error;
+        }
+      }
+      done.current = true;
+      router.push(`/inspections/${reportId.current}?new=1`); router.refresh();
+    } catch (e: any) {
+      const m = String(e?.message ?? "");
+      setMsg(/fetch|network|load failed|HTTP 5|timeout/i.test(m) || !m ? "The signal dropped. Your report is still here. Tap Submit again and it will carry on where it stopped." : /row-level/i.test(m) ? "You don't have permission to submit for this café. Ask the admin for access." : m);
+      setBusy(false);
+    }
   }
 
+  const outlet = outlets.find((o) => o.id === outletId);
   return (
     <div>
-      <div className="card">
-        <label className="lbl">Outlet</label>
-        <select className="inp" value={outletId} onChange={(e) => setOutletId(e.target.value)}><option value="">Choose outlet</option>{outlets.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select>
-        <label className="lbl">Date</label><input className="inp" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-      </div>
-      <div className="flex gap-2 flex-wrap mb-3">{STEPS.map((t, i) => <button key={t} className={i === step ? "btn" : "ghost"} onClick={() => setStep(i)}>{t}</button>)}</div>
-      {msg && <p className="text-red-700 text-sm mb-2">{msg}</p>}
+      <h1 className="text-2xl font-bold mb-3">New inspection</h1>
+      <ol className="flex gap-1.5 mb-4">{STEPS.map((t, i) => (
+        <li key={t} className="flex-1"><button disabled={locked || busy} onClick={() => go(i)} aria-current={i === step ? "step" : undefined} className="w-full text-left min-h-[40px]">
+          <span className={`block h-1.5 rounded-full transition ${i <= step ? "bg-sky-500" : "bg-sky-200"}`} /><span className={`block text-xs mt-1.5 ${i === step ? "text-brand font-semibold" : "text-mute"}`}>{t}</span></button></li>))}</ol>
+      {msg && <p role="alert" className="card !py-3 !bg-red-50 !border-red-200 text-red-800">{msg}</p>}
 
       {step === 0 && (<>
         <div className="card">
-          <label className="lbl">Staff name</label><input className="inp" value={nm} onChange={(e) => setNm(e.target.value)} />
-          <label className="lbl">Role</label><select className="inp" value={nr} onChange={(e) => setNr(e.target.value)}>{STAFF_ROLES.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}</select>
-          <button className="btn mt-3" onClick={addStaff}>Take photo and add</button>
+          <label className="lbl !mt-0" htmlFor="outlet">Café</label>
+          <select id="outlet" className="inp" value={outletId} onChange={(e) => setOutletId(e.target.value)}><option value="">Choose café</option>{outlets.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select>
+          {outlet?.address && <p className="text-sm text-mute mt-1">{outlet.address}</p>}
+          <label className="lbl" htmlFor="date">Date</label><input id="date" className="inp" type="date" max={today} value={date} onChange={(e) => setDate(e.target.value)} />
         </div>
-        {staff.map((s, i) => (
-          <div key={i} className="card">
-            <div className="flex justify-between"><b>{s.name}</b><span className="text-sm text-stone-500">{STAFF_ROLES.find((r) => r.value === s.role)?.label}</span></div>
-            <img src={s.preview} alt="" className="w-20 h-20 object-cover rounded-lg mt-2" />
-            <div className="flex flex-wrap gap-2 mt-2">{CHECKS.map((c) => (
-              <label key={c.key} className={`flex items-center gap-2 border rounded-lg px-2 py-1 text-sm ${s[c.key] ? "" : "border-red-600 bg-red-50"}`}>
-                <input type="checkbox" checked={s[c.key]} onChange={(e) => upd(i, { [c.key]: e.target.checked } as any)} />{c.label}</label>))}</div>
-            <label className="lbl">Explanation (required if anything is unticked)</label><textarea className="inp" value={s.explanation} onChange={(e) => upd(i, { explanation: e.target.value })} />
-            <label className="lbl">Staff feedback / improvement note</label><textarea className="inp" value={s.feedback} onChange={(e) => upd(i, { feedback: e.target.value })} />
-            <button className="ghost mt-2" onClick={() => setStaff((x) => x.filter((_, j) => j !== i))}>Remove</button>
-          </div>))}
+        <div className="card"><h2 className="h2">Add staff</h2>
+          <label className="lbl" htmlFor="nm">Name</label><input id="nm" className="inp" value={nm} onChange={(e) => setNm(e.target.value)} />
+          <label className="lbl" htmlFor="nr">Role</label><select id="nr" className="inp" value={nr} onChange={(e) => setNr(e.target.value)}>{STAFF_ROLES.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}</select>
+          <button className="ghost w-full mt-4" onClick={addStaff}><Icon name="camera" />Take photo and add</button>
+        </div>
+        {staff.map((s, i) => { const failed = CHECKS.some((c) => !s[c.key]); return (
+          <div key={s.photo.id} className="card">
+            <div className="flex gap-3 items-center"><img src={s.photo.preview} alt="" className="w-16 h-16 object-cover rounded-xl" />
+              <div className="flex-1 min-w-0"><b className="block">{s.name}</b><span className="text-sm text-mute">{STAFF_ROLES.find((r) => r.value === s.role)?.label}</span></div>
+              <button className="ghost small" onClick={() => setStaff((x) => x.filter((_, j) => j !== i))}>Remove</button></div>
+            <div className="mt-3">{CHECKS.map((c) => (
+              <button key={c.key} type="button" role="switch" aria-checked={s[c.key]} onClick={() => upd(i, { [c.key]: !s[c.key] } as Partial<Staff>)} className="w-full flex items-center gap-3 text-left py-2 min-h-[46px] border-t border-sky-100">
+                <span className="flex-1">{c.label}</span><span className={`pill transition ${s[c.key] ? "bg-emerald-50 text-emerald-800" : "bg-red-50 text-red-700"}`}>{s[c.key] ? "Pass" : "Fail"}</span></button>))}</div>
+            <p className="text-sm text-mute">Tap Pass to change it to Fail.</p>
+            {failed && <label className="lbl">What was wrong? (required)<textarea className="inp mt-1" rows={2} value={s.explanation} onChange={(e) => upd(i, { explanation: e.target.value })} /></label>}
+            <label className="lbl">Feedback for this person<textarea className="inp mt-1" rows={2} value={s.feedback} onChange={(e) => upd(i, { feedback: e.target.value })} /></label>
+          </div>); })}
       </>)}
 
       {step === 1 && (
         <div className="card">
-          <div className="grid grid-cols-[1fr_70px_70px] gap-2 text-sm text-stone-500"><span>Item</span><span>In stock</span><span>Needed</span></div>
+          <div className="grid grid-cols-[1fr_76px_76px] gap-2 text-sm font-medium text-mute pb-2"><span>Item</span><span>In stock</span><span>Needed</span></div>
           {items.map((it) => (
-            <div key={it.id} className="grid grid-cols-[1fr_70px_70px] gap-2 items-center py-1 border-t">
-              <span>{it.name}</span>
-              <input className="inp !py-1" type="number" min={0} value={inv[it.id]?.have ?? ""} onChange={(e) => setInv((v) => ({ ...v, [it.id]: { have: e.target.value, need: v[it.id]?.need ?? "" } }))} />
-              <input className="inp !py-1" type="number" min={0} value={inv[it.id]?.need ?? ""} onChange={(e) => setInv((v) => ({ ...v, [it.id]: { need: e.target.value, have: v[it.id]?.have ?? "" } }))} />
+            <div key={it.id} className="grid grid-cols-[1fr_76px_76px] gap-2 items-center py-1.5 border-t border-sky-100">
+              <span className="text-sm">{it.name}</span>
+              <input className="inp" type="number" inputMode="decimal" min={0} aria-label={`${it.name} in stock`} value={inv[it.id]?.have ?? ""} onChange={(e) => setI(it.id, { have: e.target.value })} />
+              <input className="inp" type="number" inputMode="decimal" min={0} aria-label={`${it.name} needed`} value={inv[it.id]?.need ?? ""} onChange={(e) => setI(it.id, { need: e.target.value })} />
             </div>))}
         </div>)}
 
       {step === 2 && (
         <div className="card">
-          <label className="lbl">Manager feedback</label><textarea className="inp" value={beh.mgr} onChange={(e) => setBeh({ ...beh, mgr: e.target.value })} />
-          <label className="lbl">What the supervisor observed</label><textarea className="inp" value={beh.obs} onChange={(e) => setBeh({ ...beh, obs: e.target.value })} />
-          <label className="lbl">What the outlet should do to improve</label><textarea className="inp" value={beh.rec} onChange={(e) => setBeh({ ...beh, rec: e.target.value })} />
+          {([["obs", "What did you observe?"], ["rec", "What should the café improve?"], ["mgr", "Manager's feedback"]] as const).map(([k, t], i) => (
+            <label key={k} className={`lbl ${i ? "" : "!mt-0"}`}>{t}<textarea className="inp mt-1" rows={3} value={beh[k]} onChange={(e) => setBeh({ ...beh, [k]: e.target.value })} /></label>))}
         </div>)}
 
       {step === 3 && AREAS.map((a) => (
-        <div className="card" key={a}><b>{a}</b>
-          <div className="flex flex-wrap gap-2 mt-2">
-            {(photos[a] ?? []).map((p, i) => <img key={i} src={p.preview} alt={a} className="w-20 h-20 object-cover rounded-lg" />)}
-            <button className="ghost" onClick={() => pick((blob, preview) => setPhotos((x) => ({ ...x, [a]: [...(x[a] ?? []), { blob, preview }] })))}>Take photo</button>
-          </div>
-          <input className="inp mt-2" placeholder="Note" value={notes[a] ?? ""} onChange={(e) => setNotes({ ...notes, [a]: e.target.value })} />
+        <div className="card" key={a}><div className="flex items-center justify-between gap-2"><b>{a}</b>
+          <button className="ghost small" onClick={() => pick((p) => setPhotos((x) => ({ ...x, [a]: [...(x[a] ?? []), p] })))}><Icon name="camera" />Take photo</button></div>
+          {!!photos[a]?.length && <div className="flex flex-wrap gap-2 mt-3">{photos[a].map((p) => (
+            <div key={p.id} className="relative"><img src={p.preview} alt={a} className="w-24 h-24 object-cover rounded-xl" />
+              <button aria-label={`Remove ${a} photo`} className="absolute top-0 right-0 w-9 h-9 rounded-xl bg-white/90 text-red-700 font-bold" onClick={() => setPhotos((x) => ({ ...x, [a]: x[a].filter((q) => q.id !== p.id) }))}>✕</button></div>))}</div>}
+          <input className="inp mt-3" placeholder="Note" aria-label={`Note for ${a}`} value={notes[a] ?? ""} onChange={(e) => setNotes({ ...notes, [a]: e.target.value })} />
         </div>))}
 
       {step === 4 && (
-        <div className="card"><p>{staff.length} staff, {Object.keys(photos).length} outlet areas photographed.</p>
-          <button className="btn mt-3" disabled={busy} onClick={submit}>{busy ? "Uploading…" : "Submit report"}</button>
-          <p className="text-sm text-stone-500 mt-2">Submitted reports cannot be edited.</p></div>)}
+        <div className="card"><h2 className="h2">{outlet?.name ?? "No café chosen"}</h2>
+          <ul className="mt-2 text-mute"><li>{staff.length} staff checked, {staff.filter((s) => CHECKS.some((c) => !s[c.key])).length} failed</li>
+            <li>{Object.values(inv).filter((v) => v.need !== "" && Number(v.have || 0) < Number(v.need)).length} items short</li><li>{areaPhotos} café photos</li></ul>
+          <p className="text-sm text-mute mt-3">You can send the PDF after submitting. Submitted reports cannot be edited.</p></div>)}
+
+      <div className="flex gap-2">
+        {step > 0 && <button className="ghost flex-1" disabled={busy || locked} onClick={() => go(step - 1)}>Back</button>}
+        {step < 4 ? <button className="btn flex-[2]" onClick={() => go(step + 1)}>Next: {STEPS[step + 1]}</button>
+          : <button className="btn flex-[2]" disabled={busy} onClick={submit}>{busy ? "Uploading…" : "Submit report"}</button>}
+      </div>
     </div>
   );
 }
